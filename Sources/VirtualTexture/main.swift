@@ -27,9 +27,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ImageCanvasDelegate {
     /// 1.0 = motion exactly perpendicular to edge. 0.0 = motion exactly along edge.
     private var directionCosThreshold: Double = 0.30
 
+    /// When on, edge crossings pick between pulse 2/4/6 by gradient magnitude
+    /// so deeper edges feel stronger. When off, the fixed `pulseID` is used.
+    private var variableStrengthEnabled = true
+
     private var imageURLs: [URL] = []
     private var imageIndex: Int = 0
     private var imageThresholds: [URL: Int] = [:]
+
+    /// User's overlay preference (set via `e`). Settings panel forces overlay on
+    /// while open; this is what we restore to when it closes.
+    private var userOverlayPreference: Bool = false
 
     private var listenTask: Task<Void, Never>?
     private var keyMonitor: Any?
@@ -199,7 +207,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ImageCanvasDelegate {
             if isOnEdge && !wasOnEdge {
                 if shouldFireOnCrossing(activeID: activeID, currentNorm: norm) {
                     if hapticReady {
-                        haptic_bridge_actuate(pulseID)
+                        let mag = canvas?.sampleMagnitude(at: norm) ?? 0
+                        let id = selectPulseID(forMagnitude: mag)
+                        haptic_bridge_actuate(id)
                         pulseCount += 1
                         edgePulseCount += 1
                     }
@@ -215,6 +225,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ImageCanvasDelegate {
         }
 
         refreshStatus()
+    }
+
+    /// Picks pulse 2 / 4 / 6 based on Sobel gradient magnitude at the crossing pixel,
+    /// so deeper edges feel stronger. Falls back to the fixed `pulseID` when the mode is off.
+    private func selectPulseID(forMagnitude mag: Int) -> Int32 {
+        guard variableStrengthEnabled else { return pulseID }
+        let thr = canvas?.edgeThreshold ?? 200
+        if mag >= thr * 5 / 2 { return 6 }   // ≥ 2.5× threshold → "deep" edge
+        if mag >= thr * 3 / 2 { return 4 }   // ≥ 1.5× threshold → "medium"
+        return 2                              // just over threshold → "shallow"
     }
 
     /// Compares the finger's current motion direction against the edge's gradient direction.
@@ -247,6 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ImageCanvasDelegate {
         case "6": setPulseID(6); return nil
         case "e": toggleEdgeOverlay(); return nil
         case "d": toggleDirectionFilter(); return nil
+        case "v": toggleVariableStrength(); return nil
         case "[": adjustDirectionThreshold(by: -0.05); return nil
         case "]": adjustDirectionThreshold(by:  0.05); return nil
         case "n": cycleImage(by:  1); return nil
@@ -273,14 +294,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ImageCanvasDelegate {
     private func toggleEdgeOverlay() {
         guard let canvas = canvas else { return }
         canvas.showEdgeOverlay.toggle()
+        userOverlayPreference = canvas.showEdgeOverlay
         canvas.needsDisplay = true
         refreshStatus()
     }
 
     private func toggleSettingsOverlay() {
-        guard let overlay = settingsOverlay else { return }
+        guard let overlay = settingsOverlay, let canvas = canvas else { return }
         overlay.isHidden.toggle()
-        if !overlay.isHidden { refreshStatus() }
+        if !overlay.isHidden {
+            // Opening settings → force red edges on so threshold tuning is visible.
+            canvas.showEdgeOverlay = true
+            refreshStatus()
+        } else {
+            // Closing settings → restore whatever the user had set via `e`.
+            canvas.showEdgeOverlay = userOverlayPreference
+        }
+        canvas.needsDisplay = true
     }
 
     private func adjustEdgeThreshold(by delta: Int) {
@@ -295,6 +325,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ImageCanvasDelegate {
 
     private func toggleDirectionFilter() {
         directionFilterEnabled.toggle()
+        refreshStatus()
+    }
+
+    private func toggleVariableStrength() {
+        variableStrengthEnabled.toggle()
         refreshStatus()
     }
 
@@ -327,7 +362,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ImageCanvasDelegate {
             guard fm.fileExists(atPath: dir.path) else { continue }
             let items = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
             for url in items where exts.contains(url.pathExtension.lowercased()) {
-                let key = url.standardizedFileURL.path
+                // Dedupe by filename: the same file shows up both inside the .app
+                // bundle and in the source Images/ folder next to it. First match wins.
+                let key = url.lastPathComponent
                 if seen.insert(key).inserted { results.append(url) }
             }
         }
@@ -382,6 +419,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ImageCanvasDelegate {
         s += "Edge threshold   \(thr)\n"
         s += "Edge overlay     \(overlayOn)\n"
         s += "Direction filter \(dirStr)\n"
+        let strengthStr = variableStrengthEnabled
+            ? "on (deep→6, medium→4, shallow→2)"
+            : "off (fixed pulse \(pulseID))"
+        s += "Per-edge strength \(strengthStr)\n"
         s += String(format: "Pulse type       %d        Touch updates: %.0f/s\n", pulseID, measuredFPS)
         s += String(format: "Edge pulses      %d   (filtered: %d)\n", edgePulseCount, suppressedCount)
         s += "\n"
@@ -392,6 +433,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ImageCanvasDelegate {
         s += "  ↑ / ↓     edge threshold (down = more edges)\n"
         s += "  e         toggle red edge overlay\n"
         s += "  d         toggle direction filter\n"
+        s += "  v         toggle per-edge strength (deep edges feel stronger)\n"
         s += "  [ / ]     direction threshold less / more strict\n"
         s += "  1..6      which pulse to fire on edges\n"
         s += "  space     test-fire current pulse\n"

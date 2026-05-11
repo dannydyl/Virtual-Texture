@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import ImageIO
 
 struct EdgeMap {
     let width: Int
@@ -18,6 +19,41 @@ struct EdgeMap {
         guard x >= 0, x < width, y >= 0, y < height else { return (0, 0) }
         return (Int(gx[y * width + x]), Int(gy[y * width + x]))
     }
+
+    /// Same L1 magnitude (|gx| + |gy|) used by `computeEdges` to threshold —
+    /// directly comparable to `edgeThreshold` and to itself across pixels.
+    func sampleMagnitude(x: Int, y: Int) -> Int {
+        guard x >= 0, x < width, y >= 0, y < height else { return 0 }
+        return abs(Int(gx[y * width + x])) + abs(Int(gy[y * width + x]))
+    }
+}
+
+/// Decodes a PNG/JPG/HEIC at `url` directly via CGImageSource (avoids NSImage's
+/// lazy-loading quirks that can cause `cgImage(...)` to return nil on first access).
+func decodeImage(at url: URL) -> CGImage? {
+    guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+          let cg  = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+    return cg
+}
+
+/// Returns a CGImage no wider than `maxWidth`, preserving aspect. Used to keep
+/// edge-detection work on a manageable buffer regardless of source resolution.
+func downscaleCGImage(_ cg: CGImage, maxWidth: Int) -> CGImage {
+    let w = cg.width, h = cg.height
+    if w <= maxWidth { return cg }
+    let scale = Double(maxWidth) / Double(w)
+    let nw = maxWidth
+    let nh = max(1, Int(Double(h) * scale))
+    let cs = CGColorSpaceCreateDeviceRGB()
+    guard let ctx = CGContext(
+        data: nil, width: nw, height: nh,
+        bitsPerComponent: 8, bytesPerRow: 0,
+        space: cs,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else { return cg }
+    ctx.interpolationQuality = .high
+    ctx.draw(cg, in: CGRect(x: 0, y: 0, width: nw, height: nh))
+    return ctx.makeImage() ?? cg
 }
 
 func loadGrayscale(from cg: CGImage) -> (gray: [UInt8], width: Int, height: Int)? {

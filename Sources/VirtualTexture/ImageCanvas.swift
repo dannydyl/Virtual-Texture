@@ -117,17 +117,22 @@ final class ImageCanvas: NSView {
         return em.sampleGradient(x: p.px, y: p.py)
     }
 
+    func sampleMagnitude(at norm: NSPoint) -> Int {
+        guard let em = edgeMap, let p = imagePixelCoordinates(forTrackpadNorm: norm) else { return 0 }
+        return em.sampleMagnitude(x: p.px, y: p.py)
+    }
+
     // MARK: - Loading
 
     func loadImage(from url: URL) {
-        guard let img = NSImage(contentsOf: url),
-              let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil),
-              let gs = loadGrayscale(from: cg) else {
-            return
-        }
-        sourceImage = img
-        imageName = url.lastPathComponent
+        guard let cg = decodeImage(at: url) else { return }
+        // Display the full-resolution image, but run edge detection on a downscaled
+        // copy so loads stay snappy on multi-megapixel PNGs.
+        let workCG = downscaleCGImage(cg, maxWidth: 1600)
+        guard let gs = loadGrayscale(from: workCG) else { return }
         let result = computeEdges(gray: gs.gray, width: gs.width, height: gs.height, threshold: edgeThreshold)
+        sourceImage = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        imageName = url.lastPathComponent
         edgeMap = EdgeMap(width: gs.width, height: gs.height,
                           edges: result.edges, gx: result.gx, gy: result.gy, gray: gs.gray)
         edgeOverlay = makeEdgeOverlayImage(edges: result.edges, width: gs.width, height: gs.height)
